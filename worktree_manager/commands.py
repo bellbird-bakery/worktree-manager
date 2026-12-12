@@ -1079,6 +1079,154 @@ def close_all_cmd(prune: bool = False, force: bool = False, assume_yes: bool = F
     return 0
 
 
+COMPOSE_FILE = 'docker-compose.local.yml'
+
+# Machine-wide Docker prune commands run by `stop-all --prune`. Volumes are deliberately
+# excluded: they hold worktree databases.
+PRUNE_COMMANDS = (
+    ['docker', 'container', 'prune', '-f'],
+    ['docker', 'network', 'prune', '-f'],
+    ['docker', 'image', 'prune', '-f'],
+)
+
+
+@dataclass
+class StopTarget:
+    """One compose project for `stop-all` to bring down."""
+
+    label: str
+    path: str
+    compose_project_name: str
+
+
+def _stop_targets(registry: Registry, include_main: bool) -> list[StopTarget]:
+    """Every registered worktree across all projects, plus each main repo when ``include_main``."""
+    targets = []
+    for main_repo in sorted(registry.projects):
+        entries = registry.projects[main_repo]
+        if not entries:
+            continue
+        repo_name = Path(main_repo).name
+        if include_main:
+            targets.append(StopTarget(f'{repo_name} (main)', main_repo, get_compose_project_name(main_repo)))
+        for entry in sorted(entries, key=lambda e: e.index):
+            targets.append(StopTarget(f'{repo_name} / {entry.feature_name}', entry.path, entry.compose_project_name))
+    return targets
+
+
+def _run_prune() -> list[str]:
+    """Run the machine-wide prune commands; return error messages (empty on success)."""
+    errors = []
+    for cmd in PRUNE_COMMANDS:
+        console.print(f'  [dim]$ {" ".join(cmd)}[/dim]')
+        try:
+            subprocess.run(cmd, check=True)
+        except (subprocess.CalledProcessError, OSError) as e:
+            errors.append(f'{" ".join(cmd)}: {e}')
+    return errors
+
+
+def stop_all_cmd(include_main: bool = False, prune: bool = False, assume_yes: bool = False) -> int:
+    """Stop the Docker containers of every registered worktree, across all projects.
+
+    Runs ``docker compose down`` (without ``-v``) for each worktree, so containers and
+    networks are removed but volumes — and therefore database data — are kept. Git,
+    the registry and ``.env`` files are untouched; ``docker compose up`` restores a
+    worktree. Works from any directory.
+
+    ``include_main`` also stops each project's main checkout. ``prune`` afterwards
+    runs machine-wide ``docker container/network/image prune``, which affects stopped
+    containers and unused networks/images of *any* project, not just worktrees.
+    """
+    from .cli import should_prompt
+
+    console.print()
+    console.print(Panel.fit('[bold]Stopping All Worktree Containers[/bold]', border_style='yellow'))
+    console.print()
+
+    if not is_docker_running():
+        console.print('[yellow]Docker is not running. Nothing to stop.[/yellow]')
+        return 0
+
+    registry = read_registry()
+    targets = _stop_targets(registry, include_main) if registry else []
+    if not targets:
+        console.print('[green]No registered worktrees. Nothing to stop.[/green]')
+        if not prune:
+            return 0
+
+    to_stop: list[StopTarget] = []
+    skipped: list[tuple[StopTarget, str]] = []
+    for t in targets:
+        if not Path(t.path).is_dir():
+            skipped.append((t, 'path missing'))
+        elif not (Path(t.path) / COMPOSE_FILE).is_file():
+            skipped.append((t, f'no {COMPOSE_FILE}'))
+        else:
+            to_stop.append(t)
+
+    if targets:
+        table = Table(title='Stop-all plan', show_header=True, header_style='bold')
+        table.add_column('Worktree')
+        table.add_column('Compose project')
+        table.add_column('Action')
+        for t in to_stop:
+            table.add_row(t.label, t.compose_project_name, '[green]stop[/green]')
+        for t, reason in skipped:
+            table.add_row(t.label, t.compose_project_name, f'[yellow]skip: {reason}[/yellow]')
+        console.print(table)
+    console.print('[dim]Volumes (database data) are kept. Git worktrees and the registry are untouched.[/dim]')
+    if prune:
+        console.print(
+            '[yellow]--prune: will then run machine-wide `docker container/network/image prune`, removing ALL '
+            'stopped containers, unused networks and dangling images (not just worktree ones). '
+            'Volumes are never pruned.[/yellow]'
+        )
+    console.print()
+
+    if not to_stop and not prune:
+        console.print('[yellow]No worktrees eligible to stop.[/yellow]')
+        return 0
+
+    if not assume_yes and should_prompt() and console.input('Continue? (yes/no): ').lower() != 'yes':
+        console.print('Cancelled.')
+        return 0
+
+    stopped: list[StopTarget] = []
+    errors: list[tuple[StopTarget, str]] = []
+    for t in to_stop:
+        console.print(f'Stopping [cyan]{t.label}[/cyan]...')
+        try:
+            compose_down(t.path, t.compose_project_name, volumes=False)
+            stopped.append(t)
+        except (DockerError, OSError) as e:
+            errors.append((t, str(e)))
+
+    prune_errors: list[str] = []
+    if prune:
+        console.print()
+        console.print('Pruning unused Docker resources...')
+        prune_errors = _run_prune()
+
+    console.print()
+    summary = f'[bold green]Stopped {len(stopped)} worktree(s)[/bold green]'
+    if skipped:
+        summary += f', [yellow]skipped {len(skipped)}[/yellow]'
+    if errors:
+        summary += f', [red]{len(errors)} errored[/red]'
+    if prune:
+        summary += ', [red]prune failed[/red]' if prune_errors else ', pruned'
+    failed = bool(errors or prune_errors)
+    console.print(Panel.fit(summary, border_style='yellow' if failed else 'green'))
+    for t, err in errors:
+        console.print(f'  [red]{t.label}: {err}[/red]')
+    for err in prune_errors:
+        console.print(f'  [red]{err}[/red]')
+    console.print()
+
+    return 1 if failed else 0
+
+
 _POSIX_SHELL_INIT = """\
 # worktree-manager shell integration.
 # Wraps `wt` so `wt create` / `wt close` change the current shell's directory.

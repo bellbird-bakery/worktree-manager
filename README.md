@@ -108,6 +108,7 @@ This will:
 | `worktree-manager close` | `wt close` | Close current worktree |
 | `worktree-manager claude [name] [-c]` | `wt claude` | Launch a Claude Code session in a worktree |
 | `worktree-manager clone-db <index>` | | Clone database from another worktree |
+| `worktree-manager stop-all [--include-main] [--prune]` | `wt stop-all` | Stop Docker containers for every worktree in every project (keeps volumes/worktrees); `--prune` also runs machine-wide container/network/image prune |
 | `worktree-manager cleanup-orphans` | | Clean up orphaned Docker resources |
 | `worktree-manager setup` | | Run interactive setup wizard |
 | `worktree-manager config` | | Show or modify configuration |

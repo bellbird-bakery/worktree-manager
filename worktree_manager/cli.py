@@ -113,6 +113,22 @@ def build_parser() -> argparse.ArgumentParser:
         help='Close every worktree, including unmerged/dirty/unpushed ones (discards uncommitted changes)',
     )
 
+    # stop-all command
+    stop_all_parser = subparsers.add_parser(
+        'stop-all',
+        help='Stop Docker containers for every worktree in every project (keeps volumes, worktrees, registry)',
+    )
+    stop_all_parser.add_argument(
+        '--include-main',
+        action='store_true',
+        help="Also stop each project's main checkout",
+    )
+    stop_all_parser.add_argument(
+        '--prune',
+        action='store_true',
+        help='Then run machine-wide docker container/network/image prune (affects ALL projects; never volumes)',
+    )
+
     # cleanup-orphans command
     cleanup_parser = subparsers.add_parser('cleanup-orphans', help='Clean up orphaned resources')
     cleanup_parser.add_argument(
@@ -242,6 +258,12 @@ def main() -> int:
             return commands.close_all_cmd(
                 prune=args.prune,
                 force=args.force,
+                assume_yes=not should_prompt(),
+            )
+        elif args.command == 'stop-all':
+            return commands.stop_all_cmd(
+                include_main=args.include_main,
+                prune=args.prune,
                 assume_yes=not should_prompt(),
             )
         elif args.command == 'cleanup-orphans':
