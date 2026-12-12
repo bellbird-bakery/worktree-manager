@@ -1104,16 +1104,27 @@ _FISH_SHELL_INIT = """\
 # worktree-manager shell integration.
 # Wraps `wt` so `wt create` / `wt close` change the current shell's directory.
 # Add to your config.fish:  wt shell-init --shell fish | source
-function wt
+function wt --wraps wt --description 'worktree-manager (auto-cd on create/close)'
     if test "$argv[1]" = shell-init
         command wt $argv
         return $status
     end
-    set -l _wt_cd_file (mktemp)
-    env WT_CD_FILE=$_wt_cd_file command wt $argv
+    set -l _wt_cd_file (mktemp 2>/dev/null)
+    or begin
+        command wt $argv
+        return $status
+    end
+    # Export WT_CD_FILE only for this invocation. (Not `env VAR=... command wt`:
+    # `command` is a builtin, so env would try to exec a program named "command".)
+    begin
+        set -lx WT_CD_FILE $_wt_cd_file
+        command wt $argv
+    end
     set -l _wt_ret $status
     if test -s "$_wt_cd_file"
-        cd (cat "$_wt_cd_file")
+        read -l _wt_target <"$_wt_cd_file"
+        and test -n "$_wt_target"
+        and cd "$_wt_target"
     end
     rm -f "$_wt_cd_file"
     return $_wt_ret

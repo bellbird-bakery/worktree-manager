@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
+
 import pytest
 
 from worktree_manager import commands
@@ -53,3 +57,28 @@ def test_shell_init_autodetects_from_env(monkeypatch, capsys):
 
 def test_shell_init_rejects_unknown_shell():
     assert commands.shell_init_cmd(shell='powershell') == 1
+
+
+@pytest.mark.skipif(shutil.which('fish') is None, reason='fish not installed')
+def test_fish_wrapper_cds_and_preserves_status(tmp_path, capsys):
+    """Run the fish wrapper against a fake `wt` binary and check cd + exit status."""
+    commands.shell_init_cmd(shell='fish')
+    init = tmp_path / 'init.fish'
+    init.write_text(capsys.readouterr().out)
+
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    target = tmp_path / 'dir with space'
+    target.mkdir()
+    fake = bin_dir / 'wt'
+    fake.write_text('#!/bin/sh\nprintf "%s\\n" "$1" > "$WT_CD_FILE"\nexit 3\n')
+    fake.chmod(0o755)
+
+    script = f"source {init}; wt '{target}'; echo $status; pwd; set -q WT_CD_FILE; and echo leaked"
+    result = subprocess.run(
+        ['fish', '--no-config', '-c', script],
+        capture_output=True,
+        text=True,
+        env={**os.environ, 'PATH': f'{bin_dir}{os.pathsep}{os.environ["PATH"]}'},
+    )
+    assert result.stdout.splitlines() == ['3', str(target)], result.stderr
